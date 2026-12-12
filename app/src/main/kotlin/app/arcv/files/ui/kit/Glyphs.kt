@@ -49,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import app.arcv.files.core.FileKind
-import app.arcv.files.ui.browser.Page
 import app.arcv.files.ui.icons.ArcvIcons
 import app.arcv.files.ui.theme.Arcv
 import app.arcv.files.ui.theme.TagColors

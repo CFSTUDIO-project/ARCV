@@ -10,7 +10,6 @@ import java.time.format.DateTimeFormatter
 import java.time.format.FormatStyle
 import java.util.Locale
 import java.util.concurrent.CancellationException
-import org.junit.Assert.fail
 
 /** Coarse file classification used for icons, filters and the storage analyzer. */
 enum class FileKind(val label: String) {

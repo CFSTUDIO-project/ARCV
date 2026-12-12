@@ -15,6 +15,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Offset
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
 import app.arcv.files.ArcvApp
 import app.arcv.files.archive.ArchiveError
 import app.arcv.files.archive.ArchiveExtractor
@@ -67,7 +68,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.junit.Assert.fail
 
 class BrowserViewModel(application: Application) : AndroidViewModel(application) {
     private val app = application as ArcvApp

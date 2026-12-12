@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 import app.arcv.files.core.Conflicts
 import app.arcv.files.core.Errors
+import app.arcv.files.core.Fmt
 import app.arcv.files.core.Names
 import app.arcv.files.core.OpResult
 import app.arcv.files.core.Progress
@@ -34,7 +35,6 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
-import org.junit.Assert.fail
 
 data class ExtractOptions(
     /** Archive paths to extract (folders include their contents). Null = everything. */

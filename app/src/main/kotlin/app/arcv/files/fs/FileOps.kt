@@ -23,7 +23,6 @@ import java.security.MessageDigest
 import java.util.Properties
 import java.util.UUID
 import java.util.concurrent.CancellationException
-import org.junit.Assert.fail
 
 object FileOps {
     class Totals(val bytes: Long, val items: Int)
