@@ -35,6 +35,7 @@ import org.apache.commons.compress.compressors.gzip.GzipCompressorOutputStream
 import org.apache.commons.compress.compressors.gzip.GzipParameters
 import org.apache.commons.compress.compressors.lz4.FramedLZ4CompressorOutputStream
 import org.apache.commons.compress.compressors.xz.XZCompressorOutputStream
+import org.tukaani.xz.LZMA2Options
 
 data class ExtractOptions(
     /** Archive paths to extract (folders include their contents). Null = everything. */
@@ -300,7 +301,8 @@ object ArchiveWriter {
     private fun write7z(items: List<PlanItem>, out: File, level: Level, p: Progress) {
         SevenZOutputFile(out).use { sz ->
             val m = if (level == Level.STORE) SevenZMethodConfiguration(SevenZMethod.COPY)
-            else SevenZMethodConfiguration(SevenZMethod.LZMA2, when (level) { Level.FAST -> 1; Level.NORMAL -> 5; Level.MAX -> 6; else -> 7 })
+            // Pass LZMA2Options: commons-compress reads a bare number as the dictionary size, not as a preset.
+            else SevenZMethodConfiguration(SevenZMethod.LZMA2, LZMA2Options(when (level) { Level.FAST -> 1; Level.NORMAL -> 5; Level.MAX -> 6; else -> 7 }))
             sz.setContentMethods(listOf(m))
             for (item in items) {
                 p.check()
