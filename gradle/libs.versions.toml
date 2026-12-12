@@ -1,7 +1,7 @@
 # Versions verified against official docs on 2026-12-10 (see docs/research/GITHUB_CI_RESEARCH.md).
 [versions]
 agp = "8.13.2"
-kotlin = "2.2.21"
+kotlin = "2.5.0"
 composeBom = "2025.12.00"
 coreKtx = "1.16.0"
 activityCompose = "1.10.1"
