@@ -1,0 +1,10 @@
+ARCV bundles the following third-party libraries. Each keeps its own license.
+License identifiers below come from the upstream projects; re-verify them when you bump a version.
+
+  Apache Commons Compress 1.28.0 (+ Commons IO / Lang / Codec, transitive)   Apache-2.0
+  zip4j 2.11.5                                                                Apache-2.0
+  XZ for Java 1.10                                                            0BSD / public domain
+  AndroidX (core, activity, lifecycle, datastore) and Jetpack Compose         Apache-2.0
+  Kotlin standard library and kotlinx.coroutines                              Apache-2.0
+
+Test-only: JUnit 4.13.2 (EPL-1.0) is not shipped in the APK.

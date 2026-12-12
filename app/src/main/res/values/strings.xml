@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">ARCV</string>
+    <string name="channel_ops">File operations</string>
+    <string name="channel_ops_desc">Progress of copy, extract, compress and other operations</string>
+    <string name="channel_done">Operation results</string>
+    <string name="docs_root_title">ARCV</string>
+</resources>

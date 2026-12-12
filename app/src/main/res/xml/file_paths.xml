@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <!-- Whole filesystem root: needed to hand out content:// URIs for files anywhere on shared storage. -->
+    <root-path name="root" path="." />
+    <cache-path name="cache" path="." />
+</paths>

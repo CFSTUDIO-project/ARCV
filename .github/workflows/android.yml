@@ -1,0 +1,109 @@
+name: Android CI
+
+on:
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build APK, test, lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # Gradle is installed by the action, so no gradle-wrapper.jar has to live in the repository.
+      - uses: gradle/actions/setup-gradle@v6
+        with:
+          gradle-version: '8.13'
+          cache-provider: basic
+
+      - name: Accept Android SDK licenses
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+
+      # Optional: stable signing so new builds update over old ones. Without these secrets the APK is debug-signed with an ephemeral key.
+      - name: Restore signing key (optional)
+        env:
+          KEYSTORE_B64: ${{ secrets.ARCV_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/arcv.jks"
+            echo "ARCV_KEYSTORE_FILE=$RUNNER_TEMP/arcv.jks" >> "$GITHUB_ENV"
+            echo "Signing with the provided keystore."
+          else
+            echo "No keystore secret set: using the ephemeral debug key."
+          fi
+
+      - name: Build debug APK
+        env:
+          ARCV_KEYSTORE_PASSWORD: ${{ secrets.ARCV_KEYSTORE_PASSWORD }}
+          ARCV_KEY_ALIAS: ${{ secrets.ARCV_KEY_ALIAS }}
+          ARCV_KEY_PASSWORD: ${{ secrets.ARCV_KEY_PASSWORD }}
+        run: gradle --no-daemon -PrepoUrl="https://github.com/${{ github.repository }}" assembleDebug
+
+      - name: Name and checksum the APK
+        id: apk
+        run: |
+          VERSION=$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts)
+          mkdir -p dist
+          cp app/build/outputs/apk/debug/app-debug.apk "dist/ARCV-v${VERSION}-debug.apk"
+          (cd dist && sha256sum *.apk > SHA256SUMS.txt && cat SHA256SUMS.txt)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ARCV-debug-apk
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Unit tests
+        run: gradle --no-daemon testDebugUnitTest
+
+      - name: Android lint (informational)
+        continue-on-error: true
+        run: gradle --no-daemon lintDebug
+
+      - name: Upload reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reports
+          path: |
+            app/build/reports/tests/
+            app/build/reports/lint-results-debug.html
+          if-no-files-found: ignore
+          retention-days: 14
+
+  release:
+    name: Publish GitHub release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ARCV-debug-apk
+          path: dist
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --generate-notes --title "ARCV $GITHUB_REF_NAME"
