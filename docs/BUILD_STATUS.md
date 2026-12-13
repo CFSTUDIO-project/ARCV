@@ -16,7 +16,7 @@ This repository was produced in an environment **without a Kotlin/Java compiler,
 ## What to do on the first run
 1. Push the repo, open **Actions → Android CI → Run workflow**.
 2. If the build fails, open the failing step and copy the `e: file:///…` lines. Compile errors are usually one-liners (a missing import, a renamed API). Send them back and they can be fixed in minutes.
-3. Download the APK from the run's **Artifacts** (`ARCV-debug-apk`), install it, grant "All files access", and walk through `docs/testing/TEST_PLAN.md`.
+3. Download the APK from the run's **Artifacts** (`ARCV-apk`), install it, grant "All files access", and walk through `docs/testing/TEST_PLAN.md`.
 4. Replace the concept images in `assets/readme/` with real screenshots once it runs.
 
 ## Known risk areas (where a first compile or run is most likely to need fixes)

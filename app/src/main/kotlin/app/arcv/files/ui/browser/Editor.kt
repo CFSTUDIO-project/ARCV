@@ -8,9 +8,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.defaultMinSize
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
@@ -19,6 +21,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
@@ -29,6 +32,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
@@ -39,9 +43,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextRange
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.OffsetMapping
 import androidx.compose.ui.text.input.TextFieldValue
@@ -69,6 +75,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CharacterCodingException
 import java.nio.charset.Charset
 import java.nio.charset.CodingErrorAction
+import java.util.concurrent.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -244,6 +251,66 @@ private fun detectEncoding(raw: ByteArray): String {
     } catch (e: CharacterCodingException) { "windows-1252" }
 }
 
+// Above these sizes a single text field takes seconds to lay out, so the file opens in a line-by-line view first.
+private const val PREVIEW_CHARS = 40_000
+private const val PREVIEW_LINES = 1_500
+private const val ROW_CHARS = 1_000
+
+private class LoadedText(val enc: String, val text: String, val eol: String, val heavy: Boolean)
+
+private class PreviewRow(val line: Int, val text: String)
+
+/** One row per line; very long lines (minified files) are cut so no single row is expensive to lay out. */
+private fun rowsOf(text: String): List<PreviewRow> {
+    val out = ArrayList<PreviewRow>()
+    var number = 1
+    var start = 0
+    while (true) {
+        val nl = text.indexOf('\n', start)
+        val end = if (nl < 0) text.length else nl
+        var from = start
+        do {
+            val to = minOf(end, from + ROW_CHARS)
+            out.add(PreviewRow(if (from == start) number else 0, text.substring(from, to)))
+            from = to
+        } while (from < end)
+        if (nl < 0) return out
+        number++
+        start = nl + 1
+    }
+}
+
+/** Read-only view for big files: only the rows on screen are laid out, so opening and scrolling stay smooth. */
+@Composable
+private fun TextPreview(text: String, lang: Syntax.Lang?, pal: Syntax.Pal, wrap: Boolean, numbers: Boolean, style: TextStyle, modifier: Modifier) {
+    val c = Arcv.colors
+    val rows by produceState<List<PreviewRow>?>(null, text) { value = withContext(Dispatchers.Default) { rowsOf(text) } }
+    val list = rows
+    if (list == null) {
+        Box(modifier, contentAlignment = Alignment.Center) { Text("Opening…", color = c.textDim, style = T.body) }
+        return
+    }
+    val longest = remember(list) { list.maxOf { it.text.length } }
+    val charWidth = with(LocalDensity.current) { (style.fontSize * 0.62f).toDp() }
+    val gutter = charWidth * list.size.toString().length + 20.dp
+    val hs = rememberScrollState()
+    BoxWithConstraints(modifier) {
+        val width = if (wrap) maxWidth else maxOf(maxWidth, charWidth * longest + gutter + 24.dp)
+        Box(if (wrap) Modifier else Modifier.horizontalScroll(hs)) {
+            LazyColumn(Modifier.width(width).fillMaxHeight(), contentPadding = PaddingValues(vertical = 8.dp)) {
+                items(list.size) { i ->
+                    val row = list[i]
+                    val shown = remember(row, lang, pal) { if (lang != null) Syntax.highlight(row.text, lang, pal) else AnnotatedString(row.text) }
+                    Row(Modifier.fillMaxWidth()) {
+                        if (numbers) Text(if (row.line > 0) row.line.toString() else "", style = style.copy(color = c.disabled, textAlign = TextAlign.End), modifier = Modifier.width(gutter).padding(end = 10.dp))
+                        Text(shown, style = style, modifier = Modifier.weight(1f).padding(horizontal = 10.dp))
+                    }
+                }
+            }
+        }
+    }
+}
+
 @Composable
 fun EditorScreen(vm: BrowserViewModel, path: String, modifier: Modifier) {
     val c = Arcv.colors
@@ -265,25 +332,27 @@ fun EditorScreen(vm: BrowserViewModel, path: String, modifier: Modifier) {
     var cur by remember { mutableIntStateOf(0) }
     var askDiscard by remember { mutableStateOf(false) }
     var askOverwrite by remember { mutableStateOf(false) }
+    var preview by remember(path) { mutableStateOf(false) }
     val undo = remember { UndoStack() }
     val scope = rememberCoroutineScope()
-    val readOnly = !file.canWrite()
+    val readOnly = remember(path) { !file.canWrite() }
     val dirty = tfv.text != original
 
     LaunchedEffect(path) {
-        withContext(Dispatchers.IO) {
-            try {
-                val bytes = file.readBytes()
+        try {
+            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+            // Decoding and line-ending cleanup stay off the main thread; only the result is handed to the UI.
+            val loaded = withContext(Dispatchers.Default) {
                 val e = detectEncoding(bytes)
                 val text = decode(bytes, e)
-                withContext(Dispatchers.Main) {
-                    raw = bytes; enc = e; bom = bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte()
-                    eol = if (text.contains("\r\n")) "\r\n" else "\n"
-                    val norm = text.replace("\r\n", "\n")
-                    original = norm; tfv = TextFieldValue(norm); stamp = file.lastModified()
-                }
-            } catch (ex: Exception) { error = Errors.friendly(ex) }
-        }
+                val norm = text.replace("\r\n", "\n")
+                LoadedText(e, norm, if (norm.length != text.length) "\r\n" else "\n", norm.length > PREVIEW_CHARS || norm.count { it == '\n' } >= PREVIEW_LINES)
+            }
+            raw = bytes; enc = loaded.enc; bom = bytes.size >= 3 && bytes[0] == 0xEF.toByte() && bytes[1] == 0xBB.toByte()
+            eol = loaded.eol
+            preview = loaded.heavy
+            original = loaded.text; tfv = TextFieldValue(loaded.text); stamp = file.lastModified()
+        } catch (ex: CancellationException) { throw ex } catch (ex: Exception) { error = Errors.friendly(ex) }
     }
 
     fun change(v: TextFieldValue) { undo.record(tfv, v); tfv = v }
@@ -312,7 +381,7 @@ fun EditorScreen(vm: BrowserViewModel, path: String, modifier: Modifier) {
         out
     }
     fun jump(k: Int) { if (matches.isEmpty()) return; cur = ((k % matches.size) + matches.size) % matches.size; val st = matches[cur]; tfv = tfv.copy(selection = TextRange(st, st + q.length)) }
-    val big = tfv.text.length > 300_000
+    val big = tfv.text.length > 60_000
     val fontSp = s.fontSize.sp
     val lineH = (s.fontSize * 1.5f).sp
     val trans = remember(lang, matches, cur, pal, big, c.dark) {
@@ -328,7 +397,7 @@ fun EditorScreen(vm: BrowserViewModel, path: String, modifier: Modifier) {
     ScreenScaffold(file.name + if (dirty) " •" else "", { exit() }, modifier, actions = {
         IconBtn(ArcvIcons.Undo, "Undo", { undo.undo(tfv)?.let { tfv = it } }, enabled = undo.undo.isNotEmpty())
         IconBtn(ArcvIcons.Redo, "Redo", { undo.redo(tfv)?.let { tfv = it } }, enabled = undo.redo.isNotEmpty())
-        IconBtn(ArcvIcons.Search, "Find", { findOpen = !findOpen }, active = findOpen)
+        IconBtn(ArcvIcons.Search, "Find", { preview = false; findOpen = !findOpen }, active = findOpen)
         IconBtn(ArcvIcons.Save, "Save", { save(false) }, enabled = dirty && !readOnly)
         var pos by remember { mutableStateOf(Offset.Zero) }
         IconBtn(ArcvIcons.More, "More", {
@@ -360,14 +429,22 @@ fun EditorScreen(vm: BrowserViewModel, path: String, modifier: Modifier) {
         val e = error
         if (e != null) EmptyState(ArcvIcons.Alert, "Can't open this file", e)
         else if (raw == null) Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) { Text("Opening…", color = c.textDim, style = T.body) }
+        else if (preview) {
+            Row(Modifier.fillMaxWidth().background(c.surface).padding(horizontal = 14.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Large file · fast view", color = c.textDim, style = T.meta, modifier = Modifier.weight(1f))
+                Btn(if (readOnly) "Full view" else "Edit", { preview = false })
+            }
+            TextPreview(tfv.text, lang, pal, s.wrap, s.lineNumbers, T.mono.copy(fontSize = fontSp, lineHeight = lineH, color = c.text), Modifier.weight(1f).fillMaxWidth().navigationBarsPadding())
+        }
         else {
             val vs = rememberScrollState()
             val hs = rememberScrollState()
             val lines = remember(tfv.text) { tfv.text.count { it == '\n' } + 1 }
+            val numbers = remember(lines) { (1..lines).joinToString("\n") }
             val style = T.mono.copy(fontSize = fontSp, lineHeight = lineH, color = c.text)
             Row(Modifier.weight(1f).fillMaxWidth().verticalScroll(vs).imePadding().navigationBarsPadding()) {
                 if (s.lineNumbers && !s.wrap) {
-                    Text((1..lines).joinToString("\n"), color = c.disabled, style = style.copy(color = c.disabled, textAlign = TextAlign.End), modifier = Modifier.background(c.surface.copy(alpha = 0.6f)).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp))
+                    Text(numbers, color = c.disabled, style = style.copy(color = c.disabled, textAlign = TextAlign.End), modifier = Modifier.background(c.surface.copy(alpha = 0.6f)).padding(start = 10.dp, end = 10.dp, top = 8.dp, bottom = 8.dp))
                 }
                 BoxWithConstraints(Modifier.weight(1f)) {
                     val minW = maxWidth

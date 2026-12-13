@@ -4,6 +4,8 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.media.ThumbnailUtils
+import android.os.Build
 import android.util.LruCache
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -21,8 +23,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,24 +170,40 @@ object Thumbs {
     }
     private val gate = Semaphore(3)
 
-    suspend fun load(ctx: Context, file: File, kind: FileKind, px: Int): ImageBitmap? {
-        val key = "${file.absolutePath}|${file.lastModified()}|$px"
+    private fun keyOf(file: File, modified: Long, px: Int): String = "${file.absolutePath}|$modified|$px"
+
+    /** Memory cache only: no disk access, so it is safe to call while composing. */
+    fun peek(file: File, modified: Long, px: Int): ImageBitmap? = cache.get(keyOf(file, modified, px))
+
+    suspend fun load(ctx: Context, file: File, kind: FileKind, modified: Long, px: Int): ImageBitmap? {
+        val key = keyOf(file, modified, px)
         cache.get(key)?.let { return it }
         val bmp = withContext(Dispatchers.IO) {
             gate.withPermit {
                 try {
                     when (kind) {
-                        FileKind.IMAGE -> decode(file, px)
-                        FileKind.VIDEO -> frame(file, px)
+                        FileKind.IMAGE -> image(file, px)
+                        FileKind.VIDEO -> video(file, px)
                         FileKind.APK -> apkIcon(ctx, file, px)
                         else -> null
-                    }
+                    }?.also { it.prepareToDraw() } // upload to the GPU now, not during the first frame
                 } catch (e: Throwable) { null }
             }
         } ?: return null
         val ib = bmp.asImageBitmap()
         cache.put(key, ib)
         return ib
+    }
+
+    // Android 10+ reads the embedded camera thumbnail (and honours rotation), which is far faster than decoding the photo.
+    private fun image(f: File, px: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 29) try { return ThumbnailUtils.createImageThumbnail(f, android.util.Size(px, px), null) } catch (e: Exception) { }
+        return decode(f, px)
+    }
+
+    private fun video(f: File, px: Int): Bitmap? {
+        if (Build.VERSION.SDK_INT >= 29) try { return ThumbnailUtils.createVideoThumbnail(f, android.util.Size(px, px), null) } catch (e: Exception) { }
+        return frame(f, px)
     }
 
     private fun decode(f: File, px: Int): Bitmap? {
@@ -217,11 +237,13 @@ object Thumbs {
 
 /** Real thumbnail when available (images, videos, APKs); the kind glyph otherwise. */
 @Composable
-fun ItemGlyph(file: File?, kind: FileKind, ext: String, role: FolderRole, size: Dp, thumbs: Boolean, modifier: Modifier = Modifier) {
+fun ItemGlyph(file: File?, kind: FileKind, ext: String, role: FolderRole, size: Dp, thumbs: Boolean, modifier: Modifier = Modifier, modified: Long = 0L) {
     val ctx = LocalContext.current
-    val px = with(LocalDensity.current) { size.roundToPx() }
-    val wants = thumbs && file != null && (kind == FileKind.IMAGE || kind == FileKind.VIDEO || kind == FileKind.APK) && ext != "svg"
-    val bmp by produceState<ImageBitmap?>(null, file?.absolutePath, wants, px) { value = if (wants && file != null) Thumbs.load(ctx, file, kind, px.coerceAtLeast(48)) else null }
+    val px = with(LocalDensity.current) { size.roundToPx() }.coerceAtLeast(48)
+    val source = file?.takeIf { thumbs && (kind == FileKind.IMAGE || kind == FileKind.VIDEO || kind == FileKind.APK) && ext != "svg" }
+    // Start from the cache so a row scrolled back into view shows its picture at once, without a flash of the icon.
+    var bmp by remember(source?.absolutePath, modified, px) { mutableStateOf(source?.let { Thumbs.peek(it, modified, px) }) }
+    if (source != null && bmp == null) LaunchedEffect(source.absolutePath, modified, px) { bmp = Thumbs.load(ctx, source, kind, modified, px) }
     val b = bmp
     if (b != null) {
         val c = Arcv.colors

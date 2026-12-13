@@ -10,6 +10,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -74,6 +76,8 @@ import androidx.compose.material3.rememberDrawerState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -84,6 +88,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -92,7 +97,9 @@ import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationExceptio
 import androidx.compose.ui.input.pointer.PointerType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -139,31 +146,44 @@ import app.arcv.files.ui.theme.Arcv
 import app.arcv.files.ui.theme.T
 import app.arcv.files.ui.theme.TagColors
 import java.io.File
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 fun Modifier.itemGestures(onTap: () -> Unit, onLong: (Offset) -> Unit): Modifier = composed {
     val tap by rememberUpdatedState(onTap)
     val long by rememberUpdatedState(onLong)
-    var origin by remember { mutableStateOf(Offset.Zero) }
-    this.onGloballyPositioned { origin = it.positionInRoot() }.pointerInput(Unit) {
-        awaitEachGesture {
-            val down = awaitFirstDown(requireUnconsumed = false)
-            if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
-                down.consume()
-                long(origin + down.position)
-                waitForUpOrCancellation()
-                return@awaitEachGesture
-            }
-            try {
-                val up = withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
-                if (up != null) { up.consume(); tap() }
-            } catch (e: PointerEventTimeoutCancellationException) {
-                long(origin + down.position)
-                waitForUpOrCancellation()?.consume()
+    // A plain holder, not state: the position is only needed at a long press, so scrolling costs nothing.
+    val place = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    var pressed by remember { mutableStateOf(false) }
+    // The short delay keeps rows from flashing when a touch turns into a scroll.
+    val shade = animateFloatAsState(if (pressed) 1f else 0f, if (pressed) tween(90, delayMillis = 40) else tween(220), label = "rowpress")
+    val tint = Arcv.colors.text
+    this.onPlaced { place[0] = it }
+        .drawBehind { if (shade.value > 0.01f) drawRect(tint.copy(alpha = 0.09f * shade.value)) }
+        .pointerInput(Unit) {
+            fun at(p: Offset): Offset = (place[0]?.takeIf { it.isAttached }?.positionInRoot() ?: Offset.Zero) + p
+            awaitEachGesture {
+                val down = awaitFirstDown(requireUnconsumed = false)
+                if (down.type == PointerType.Mouse && currentEvent.buttons.isSecondaryPressed) {
+                    down.consume()
+                    long(at(down.position))
+                    waitForUpOrCancellation()
+                    return@awaitEachGesture
+                }
+                pressed = true
+                try {
+                    val up = withTimeout(viewConfiguration.longPressTimeoutMillis) { waitForUpOrCancellation() }
+                    if (up != null) { up.consume(); tap() }
+                } catch (e: PointerEventTimeoutCancellationException) {
+                    long(at(down.position))
+                    waitForUpOrCancellation()?.consume()
+                } finally {
+                    pressed = false
+                }
             }
         }
-    }
 }
 
 private data class Page(val listing: Listing, val mode: ViewMode)
@@ -177,7 +197,7 @@ fun AppRoot(vm: BrowserViewModel) {
         AnimatedContent(
             targetState = vm.screen,
             transitionSpec = {
-                if (targetState != Screen.Browser) (slideInHorizontally(m.tw(300)) { if (m.slides) it / 3 else 0 } + fadeIn(m.tw(240))) togetherWith fadeOut(m.tw(200))
+                if (targetState != Screen.Browser) (slideInHorizontally(m.tw(300)) { if (m.slides) it / 5 else 0 } + fadeIn(m.tw(220))) togetherWith fadeOut(m.tw(200))
                 else fadeIn(m.tw(200)) togetherWith (slideOutHorizontally(m.tw(260)) { if (m.slides) it / 3 else 0 } + fadeOut(m.tw(200)))
             },
             label = "screen",
@@ -276,6 +296,8 @@ private fun PermissionGate(vm: BrowserViewModel) {
 }
 
 // ------------------------------------------------------------------------------------------------ sidebar
+private class SideDisk(val space: Map<String, Pair<Long, Long>> = emptyMap(), val folders: List<Pair<String, File>> = emptyList(), val favorites: List<String> = emptyList())
+
 @Composable
 private fun SideRow(label: String, selected: Boolean, onClick: () -> Unit, icon: ImageVector? = null, dot: Color? = null, sub: String? = null, frac: Float? = null, tint: Color? = null) {
     val c = Arcv.colors; val m = Arcv.motion
@@ -297,6 +319,14 @@ fun Sidebar(vm: BrowserViewModel, modifier: Modifier, onNavigate: () -> Unit) {
     val c = Arcv.colors
     val loc = vm.location
     fun dirSel(path: String) = loc is Location.Dir && loc.path == path
+    // Free space and folder checks touch the disk, so they run off the main thread and refresh after each folder load.
+    val favorites = vm.library.favorites.toList()
+    val disk by produceState(SideDisk(), vm.volumes, favorites, vm.listing?.stamp) {
+        val volumes = vm.volumes
+        value = withContext(Dispatchers.IO) {
+            SideDisk(volumes.associate { it.root.absolutePath to (it.free to it.total) }, Volumes.standardFolders(), favorites.filter { File(it).isDirectory })
+        }
+    }
     Column(modifier.background(c.surface).statusBarsPadding().verticalScroll(rememberScrollState()).navigationBarsPadding().padding(bottom = 16.dp)) {
         Row(Modifier.padding(start = 20.dp, top = 18.dp, bottom = 10.dp), verticalAlignment = Alignment.CenterVertically) {
             Icon(painterResource(R.drawable.ic_stat_arcv), null, tint = c.accent, modifier = Modifier.size(38.dp))
@@ -305,17 +335,18 @@ fun Sidebar(vm: BrowserViewModel, modifier: Modifier, onNavigate: () -> Unit) {
         }
         SectionLabel("Locations")
         for (v in vm.volumes) {
-            val used = if (v.total > 0) 1f - v.free.toFloat() / v.total else 0f
+            val space = disk.space[v.root.absolutePath]
+            val used = if (space != null && space.second > 0) 1f - space.first.toFloat() / space.second else 0f
             SideRow(v.label, loc is Location.Dir && loc.path.startsWith(v.root.absolutePath) && vm.volumes.none { o -> o !== v && o.root.absolutePath.length > v.root.absolutePath.length && loc.path.startsWith(o.root.absolutePath) },
                 { vm.go(Location.Dir(v.root.absolutePath)); onNavigate() }, icon = if (v.primary) ArcvIcons.Storage else ArcvIcons.SdCard,
-                sub = "${Fmt.size(v.free, vm.settings.decimalUnits)} free of ${Fmt.size(v.total, vm.settings.decimalUnits)}", frac = used)
+                sub = space?.let { "${Fmt.size(it.first, vm.settings.decimalUnits)} free of ${Fmt.size(it.second, vm.settings.decimalUnits)}" } ?: " ", frac = used)
         }
         SectionLabel("Favorites")
-        for ((label, f) in Volumes.standardFolders()) {
+        for ((label, f) in disk.folders) {
             val icon = when (label) { "Downloads" -> ArcvIcons.Download; "Documents" -> ArcvIcons.Document; "Pictures", "Camera" -> ArcvIcons.Image; "Movies" -> ArcvIcons.Video; else -> ArcvIcons.Music }
             SideRow(label, dirSel(f.absolutePath), { vm.go(Location.Dir(f.absolutePath)); onNavigate() }, icon = icon)
         }
-        for (p in vm.library.favorites.toList()) if (File(p).isDirectory) SideRow(File(p).name, dirSel(p), { vm.go(Location.Dir(p)); onNavigate() }, icon = ArcvIcons.StarFilled, tint = c.warning)
+        for (p in disk.favorites) SideRow(File(p).name, dirSel(p), { vm.go(Location.Dir(p)); onNavigate() }, icon = ArcvIcons.StarFilled, tint = c.warning)
         SectionLabel("Tags")
         TagDefs.names.forEachIndexed { i, n -> SideRow(n, loc == Location.Tag(i), { vm.go(Location.Tag(i)); onNavigate() }, dot = TagColors[i]) }
         SectionLabel("Tools")
@@ -334,12 +365,22 @@ private fun BrowserPane(vm: BrowserViewModel, modifier: Modifier, onMenu: (() ->
         Column(Modifier.fillMaxSize()) {
             Toolbar(vm, onMenu)
             PathBar(vm)
+            LoadingLine(vm)
             AnimatedVisibility(vm.tabs.size > 1, enter = expandVertically(Arcv.motion.tw(200)) + fadeIn(), exit = shrinkVertically(Arcv.motion.tw(160)) + fadeOut()) { TabStrip(vm) }
             Box(Modifier.weight(1f).fillMaxWidth()) { ListingContent(vm) }
             BottomBar(vm)
         }
         OpsPill(vm, Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 68.dp))
     }
+}
+
+/** Thin bar while a folder takes more than a moment to read, so a slow folder never looks frozen. */
+@Composable
+private fun LoadingLine(vm: BrowserViewModel) {
+    val loading = vm.loading
+    var show by remember { mutableStateOf(false) }
+    LaunchedEffect(loading) { if (loading) { delay(140); show = true } else show = false }
+    Box(Modifier.fillMaxWidth().height(2.dp)) { if (show) ProgressBar(null, Modifier.fillMaxWidth(), height = 2.dp) }
 }
 
 @Composable
@@ -528,8 +569,13 @@ private fun ListingContent(vm: BrowserViewModel) {
             val same = initialState.listing.location == targetState.listing.location
             val d = targetState.listing.dir
             if (same || !m.slides) fadeIn(m.tw(180)) togetherWith fadeOut(m.tw(120))
-            else if (d >= 0) (slideInHorizontally(m.tw(280)) { it / 6 } + fadeIn(m.tw(220))) togetherWith (slideOutHorizontally(m.tw(280)) { -it / 10 } + fadeOut(m.tw(140)))
-            else (slideInHorizontally(m.tw(280)) { -it / 6 } + fadeIn(m.tw(220))) togetherWith (slideOutHorizontally(m.tw(280)) { it / 10 } + fadeOut(m.tw(140)))
+            else {
+                // The old list leaves quickly and the new one settles a moment later,
+                // which also hides the one heavy frame where the new rows are first composed.
+                val side = if (d >= 0) 1 else -1
+                (slideInHorizontally(m.tw(300)) { side * it / 9 } + fadeIn(m.tw(220, delay = 40))) togetherWith
+                    (slideOutHorizontally(m.tw(220)) { -side * it / 14 } + fadeOut(m.tw(90)))
+            }
         },
         label = "listing",
     ) { page -> ListBody(vm, page.listing, page.mode) }
@@ -574,12 +620,11 @@ private fun ListBody(vm: BrowserViewModel, l: Listing, mode: ViewMode) {
 
 private fun displayName(vm: BrowserViewModel, item: Item): String = if (!vm.settings.showExtensions && !item.isDir && item.trash == null) Names.splitExt(item.name).first.ifEmpty { item.name } else item.name
 
-private fun metaOf(vm: BrowserViewModel, item: Item): String {
+private fun metaOf(vm: BrowserViewModel, item: Item, count: Int?): String {
     val dec = vm.settings.decimalUnits
     val parts = ArrayList<String>()
     if (item.isDir) {
-        val n = vm.counts[item.id]
-        if (item.trash == null && n != null && n >= 0 && vm.location is Location.Dir) parts.add(Fmt.plural(n, "item", "items"))
+        if (item.trash == null && count != null && count >= 0 && vm.location is Location.Dir) parts.add(Fmt.plural(count, "item", "items"))
     } else if (item.size >= 0) parts.add(Fmt.size(item.size, dec))
     if (item.modified > 0) parts.add(Fmt.dateShort(item.modified))
     item.note?.let { parts.add(it) }
@@ -603,6 +648,8 @@ private fun FileRow(vm: BrowserViewModel, item: Item, selected: Boolean, selecti
     val haptic = rememberHaptic()
     val bg by animateColorAsState(if (selected) c.selection else Color.Transparent, m.tw(140), label = "rowbg")
     val glyph = if (compact) 32.dp else 44.dp
+    // Counts arrive in batches; only a row whose own number changed redraws.
+    val count by remember(item.id) { derivedStateOf { vm.counts[item.id] } }
     Row(
         modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 1.dp).clip(RoundedCornerShape(12.dp)).background(bg)
             .itemGestures({ vm.tap(item) }, { a -> haptic(); vm.showMenu(item, a) })
@@ -610,7 +657,7 @@ private fun FileRow(vm: BrowserViewModel, item: Item, selected: Boolean, selecti
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Box(Modifier.size(glyph)) {
-            ItemGlyph(item.file, item.kind, item.ext, folderRole(item.name), glyph, vm.settings.thumbnails)
+            ItemGlyph(item.file, item.kind, item.ext, folderRole(item.name), glyph, vm.settings.thumbnails, modified = item.modified)
             SelectBadge(selected, selecting, Modifier.align(Alignment.BottomEnd).offset(4.dp, 4.dp))
         }
         Spacer(Modifier.width(12.dp))
@@ -620,7 +667,7 @@ private fun FileRow(vm: BrowserViewModel, item: Item, selected: Boolean, selecti
                 TagDots(vm.library.tagsOf(item.id), Modifier.padding(start = 8.dp))
                 if (item.encrypted) Ico(ArcvIcons.Lock, c.warning, 14.dp, Modifier.padding(start = 6.dp))
             }
-            if (!compact) { val meta = metaOf(vm, item); if (meta.isNotEmpty()) Text(meta, color = c.textDim, style = T.meta, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+            if (!compact) { val meta = metaOf(vm, item, count); if (meta.isNotEmpty()) Text(meta, color = c.textDim, style = T.meta, maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
         if (compact) Text(if (item.isDir) "" else Fmt.size(item.size, vm.settings.decimalUnits), color = c.textDim, style = T.meta)
     }
@@ -632,14 +679,15 @@ private fun GridCell(vm: BrowserViewModel, item: Item, selected: Boolean, select
     val haptic = rememberHaptic()
     val bg by animateColorAsState(if (selected) c.selection else Color.Transparent, m.tw(140), label = "cellbg")
     val glyph = when (vm.settings.gridSize) { 0 -> 52.dp; 2 -> 88.dp; else -> 68.dp }
+    val count by remember(item.id) { derivedStateOf { vm.counts[item.id] } }
     Column(
         modifier.padding(4.dp).clip(RoundedCornerShape(14.dp)).background(bg).itemGestures({ vm.tap(item) }, { a -> haptic(); vm.showMenu(item, a) }).padding(horizontal = 4.dp, vertical = 10.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        Box { ItemGlyph(item.file, item.kind, item.ext, folderRole(item.name), glyph, vm.settings.thumbnails); SelectBadge(selected, selecting, Modifier.align(Alignment.TopEnd)) }
+        Box { ItemGlyph(item.file, item.kind, item.ext, folderRole(item.name), glyph, vm.settings.thumbnails, modified = item.modified); SelectBadge(selected, selecting, Modifier.align(Alignment.TopEnd)) }
         Spacer(Modifier.height(6.dp))
         Text(displayName(vm, item), color = c.text, style = T.meta.copy(fontSize = 12.5.sp, fontWeight = FontWeight.Medium), maxLines = 2, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center)
-        val sub = if (item.isDir) vm.counts[item.id]?.takeIf { it >= 0 && vm.location is Location.Dir }?.let { Fmt.plural(it, "item", "items") } else if (item.size >= 0) Fmt.size(item.size, vm.settings.decimalUnits) else null
+        val sub = if (item.isDir) count?.takeIf { it >= 0 && vm.location is Location.Dir }?.let { Fmt.plural(it, "item", "items") } else if (item.size >= 0) Fmt.size(item.size, vm.settings.decimalUnits) else null
         if (sub != null) Text(sub, color = if (item.isDir) c.accent else c.textDim, style = T.meta.copy(fontSize = 11.sp), maxLines = 1)
         TagDots(vm.library.tagsOf(item.id), Modifier.padding(top = 3.dp))
     }
@@ -667,10 +715,17 @@ private fun StatusBar(vm: BrowserViewModel) {
     val l = vm.listing
     val loc = vm.location
     val n = l?.items?.size ?: 0
-    val extra = when (loc) {
-        is Location.Dir -> try { Fmt.size(File(loc.path).usableSpace, vm.settings.decimalUnits) + " available" } catch (e: Exception) { "" }
-        is Location.Archive -> vm.sessionOf(loc.archive)?.let { s -> "${s.format.label} · ${Fmt.size(s.entries.filter { !it.isDir && it.size >= 0 }.sumOf { it.size }, vm.settings.decimalUnits)} unpacked" } ?: ""
-        else -> ""
+    val dec = vm.settings.decimalUnits
+    val session = if (loc is Location.Archive) vm.sessionOf(loc.archive) else null
+    // Asking for free space, or adding up a big archive, would stall a frame, so it happens off the main thread.
+    val extra by produceState("", loc, l?.stamp, dec) {
+        value = withContext(Dispatchers.IO) {
+            when (loc) {
+                is Location.Dir -> try { Fmt.size(File(loc.path).usableSpace, dec) + " available" } catch (e: Exception) { "" }
+                is Location.Archive -> session?.let { a -> "${a.format.label} · ${Fmt.size(a.entries.filter { !it.isDir && it.size >= 0 }.sumOf { it.size }, dec)} unpacked" } ?: ""
+                else -> ""
+            }
+        }
     }
     Box(Modifier.fillMaxWidth().height(40.dp), contentAlignment = Alignment.Center) {
         Text(listOf(Fmt.plural(n, "item", "items"), extra).filter { it.isNotEmpty() }.joinToString(" · "), color = c.textDim, style = T.meta, maxLines = 1)
@@ -791,7 +846,7 @@ private fun Inspector(vm: BrowserViewModel, modifier: Modifier) {
             Spacer(Modifier.height(10.dp))
             Text(if (items.isEmpty()) "Select an item to see its details" else "${items.size} items selected", color = c.textDim, style = T.body, textAlign = TextAlign.Center)
         } else {
-            ItemGlyph(it1.file, it1.kind, it1.ext, folderRole(it1.name), 120.dp, vm.settings.thumbnails)
+            ItemGlyph(it1.file, it1.kind, it1.ext, folderRole(it1.name), 120.dp, vm.settings.thumbnails, modified = it1.modified)
             Spacer(Modifier.height(14.dp))
             Text(it1.name, color = c.text, style = T.title, textAlign = TextAlign.Center, maxLines = 3, overflow = TextOverflow.Ellipsis)
             Text(it1.kind.label + if (it1.size >= 0) " · " + Fmt.size(it1.size, vm.settings.decimalUnits) else "", color = c.textDim, style = T.body)

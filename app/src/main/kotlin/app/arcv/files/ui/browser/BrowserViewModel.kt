@@ -267,13 +267,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private fun startCounts(items: List<Item>) {
         counts = emptyMap()
         countJob = viewModelScope.launch(Dispatchers.IO) {
+            delay(280) // let the folder transition finish before doing more disk work
             val acc = HashMap<String, Int>()
             var last = SystemClock.elapsedRealtime()
             for (it in items) {
                 if (!it.isDir || it.file == null) continue
                 acc[it.id] = Lister.childCount(it.file, settings.showHidden)
                 val now = SystemClock.elapsedRealtime()
-                if (now - last > 150) { last = now; val snap = HashMap(acc); main.post { counts = snap } }
+                if (now - last > 350) { last = now; val snap = HashMap(acc); main.post { counts = snap } }
                 ensureActive()
             }
             main.post { counts = HashMap(acc) }

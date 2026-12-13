@@ -8,6 +8,8 @@ import app.arcv.files.core.Progress
 import java.io.File
 import java.io.FileInputStream
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 
 data class FileEntry(
@@ -17,8 +19,6 @@ data class FileEntry(
     val size: Long,
     val modified: Long,
     val hidden: Boolean,
-    val readable: Boolean,
-    val writable: Boolean,
 ) {
     val path: String get() = file.absolutePath
     val ext: String = if (isDir) "" else Kinds.ext(name)
@@ -31,9 +31,19 @@ enum class SortKey { NAME, SIZE, DATE, KIND }
 data class SortSpec(val key: SortKey = SortKey.NAME, val ascending: Boolean = true, val foldersFirst: Boolean = true)
 
 object Lister {
+    /** One attributes read per file: every stat call is slow on Android's shared storage. */
     fun entryOf(f: File): FileEntry {
-        val dir = f.isDirectory
-        return FileEntry(f, f.name, dir, if (dir) -1L else f.length(), f.lastModified(), f.name.startsWith("."), f.canRead(), f.canWrite())
+        val name = f.name
+        val hidden = name.startsWith(".")
+        return try {
+            val a = Files.readAttributes(f.toPath(), BasicFileAttributes::class.java)
+            val dir = a.isDirectory
+            FileEntry(f, name, dir, if (dir) -1L else a.size(), a.lastModifiedTime().toMillis(), hidden)
+        } catch (e: Exception) {
+            // Broken link or a name NIO can't encode: fall back to the old calls.
+            val dir = f.isDirectory
+            FileEntry(f, name, dir, if (dir) -1L else f.length(), f.lastModified(), hidden)
+        }
     }
 
     fun list(dir: File, showHidden: Boolean): List<FileEntry> {
@@ -75,8 +85,11 @@ object Sorter {
                 val la = ei - si
                 val lb = ej - sj
                 if (la != lb) return la.compareTo(lb)
-                val c = a.substring(si, ei).compareTo(b.substring(sj, ej))
-                if (c != 0) return c
+                // Compared in place: this runs thousands of times per sort, so no substrings.
+                for (k in 0 until la) {
+                    val c = a[si + k].compareTo(b[sj + k])
+                    if (c != 0) return c
+                }
                 i = ei
                 j = ej
             } else {

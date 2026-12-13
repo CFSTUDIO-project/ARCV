@@ -51,6 +51,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -172,10 +175,11 @@ fun ProgressBar(fraction: Float?, modifier: Modifier = Modifier, color: Color = 
             Box(Modifier.fillMaxHeight().fillMaxWidth(f).clip(RoundedCornerShape(height / 2)).background(color))
         } else {
             val t = rememberInfiniteTransition(label = "ind")
-            val x by t.animateFloat(-0.4f, 1f, infiniteRepeatable(tween(if (m.on) 1100 else 2200, easing = LinearEasing)), label = "indx")
-            BoxWithConstraints(Modifier.fillMaxSize()) {
-                Box(Modifier.offset(x = maxWidth * x).width(maxWidth * 0.4f).fillMaxHeight().clip(RoundedCornerShape(height / 2)).background(color))
-            }
+            val x = t.animateFloat(-0.4f, 1f, infiniteRepeatable(tween(if (m.on) 1100 else 2200, easing = LinearEasing)), label = "indx")
+            // x is read while drawing, so the bar moves without recomposing anything.
+            Box(Modifier.fillMaxSize().drawBehind {
+                drawRoundRect(color, Offset(size.width * x.value, 0f), Size(size.width * 0.4f, size.height), CornerRadius(size.height / 2))
+            })
         }
     }
 }

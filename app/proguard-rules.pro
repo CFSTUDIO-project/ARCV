@@ -10,3 +10,7 @@
 -dontwarn javax.annotation.**
 -dontwarn java.lang.management.**
 -dontwarn java.beans.**
+-dontwarn org.objectweb.asm.**
+
+# Keep real class and method names so a crash log from a phone stays readable.
+-dontobfuscate

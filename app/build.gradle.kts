@@ -44,7 +44,8 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            if (ciKeystore != null) signingConfig = signingConfigs.getByName("ci")
+            // The APK people install is this one: R8 + not debuggable is far smoother than a debug build.
+            signingConfig = signingConfigs.getByName(if (ciKeystore != null) "ci" else "debug")
         }
     }
 

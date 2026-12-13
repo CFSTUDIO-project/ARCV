@@ -16,6 +16,8 @@ import java.io.File
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 
 class ArcvApp : Application() {
@@ -37,7 +39,8 @@ class ArcvApp : Application() {
         library = Library(this, appScope)
         trash = Trash { Volumes.list(this).map { it.root } }
         ops = OperationManager(this) { settings }
-        appScope.launch { prefs.flow.collect { settings = it } }
+        // lastPath is written on every folder change. Leaving it out keeps that write from redrawing the whole screen mid-animation.
+        appScope.launch { prefs.flow.map { it.copy(lastPath = "") }.distinctUntilChanged().collect { settings = it } }
         appScope.launch(Dispatchers.IO) {
             try {
                 if (Access.has(this@ArcvApp)) trash.purgeOlderThan(settings.trashDays)

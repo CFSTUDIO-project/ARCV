@@ -18,6 +18,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
@@ -89,8 +90,8 @@ fun kindColor(kind: FileKind, dark: Boolean): Color {
 class Motion(val scale: Float, val slides: Boolean) {
     val on: Boolean get() = scale > 0f
     fun ms(base: Int): Int = (base * scale).toInt()
-    fun <T> tw(base: Int, easing: Easing = Ease.emphasized): FiniteAnimationSpec<T> =
-        if (scale <= 0f) snap() else tween(ms(base).coerceAtLeast(1), easing = easing)
+    fun <T> tw(base: Int, easing: Easing = Ease.emphasized, delay: Int = 0): FiniteAnimationSpec<T> =
+        if (scale <= 0f) snap() else tween(ms(base).coerceAtLeast(1), ms(delay), easing)
     fun <T> sp(): FiniteAnimationSpec<T> = if (scale <= 0f) snap() else spring(dampingRatio = 0.78f, stiffness = 520f)
 }
 
@@ -101,7 +102,7 @@ object Ease {
 
 val LocalArcv = staticCompositionLocalOf { DarkColors }
 val LocalMotion = staticCompositionLocalOf { Motion(1f, true) }
-val LocalSettings = staticCompositionLocalOf { AppSettings() }
+val LocalSettings = compositionLocalOf { AppSettings() }
 
 object Arcv {
     val colors: ArcvColors @Composable @ReadOnlyComposable get() = LocalArcv.current
@@ -125,10 +126,13 @@ fun ArcvTheme(settings: AppSettings, content: @Composable () -> Unit) {
     val c = if (dark) DarkColors else LightColors
     val ctx = LocalContext.current
     val sys = remember { try { Settings.Global.getFloat(ctx.contentResolver, Settings.Global.ANIMATOR_DURATION_SCALE, 1f) } catch (e: Exception) { 1f } }
-    val motion = when {
-        settings.motion == MotionMode.OFF || sys == 0f -> Motion(0f, false)
-        settings.motion == MotionMode.REDUCED -> Motion(0.5f, false)
-        else -> Motion(1f, true)
+    // Both are remembered: a new instance here would recompose the entire app on any settings change.
+    val motion = remember(settings.motion, sys) {
+        when {
+            settings.motion == MotionMode.OFF || sys == 0f -> Motion(0f, false)
+            settings.motion == MotionMode.REDUCED -> Motion(0.5f, false)
+            else -> Motion(1f, true)
+        }
     }
     val view = LocalView.current
     SideEffect {
@@ -139,8 +143,10 @@ fun ArcvTheme(settings: AppSettings, content: @Composable () -> Unit) {
             ic.isAppearanceLightNavigationBars = !dark
         }
     }
-    val scheme = if (dark) darkColorScheme(primary = c.accent, onPrimary = c.onAccent, background = c.bg, surface = c.surface, onSurface = c.text, onBackground = c.text, error = c.error)
-    else lightColorScheme(primary = c.accent, onPrimary = c.onAccent, background = c.bg, surface = c.surface, onSurface = c.text, onBackground = c.text, error = c.error)
+    val scheme = remember(c) {
+        if (dark) darkColorScheme(primary = c.accent, onPrimary = c.onAccent, background = c.bg, surface = c.surface, onSurface = c.text, onBackground = c.text, error = c.error)
+        else lightColorScheme(primary = c.accent, onPrimary = c.onAccent, background = c.bg, surface = c.surface, onSurface = c.text, onBackground = c.text, error = c.error)
+    }
     CompositionLocalProvider(LocalArcv provides c, LocalMotion provides motion, LocalSettings provides settings) {
         MaterialTheme(colorScheme = scheme, content = content)
     }

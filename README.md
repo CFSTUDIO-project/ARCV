@@ -19,7 +19,7 @@
 
 ## 🇮🇩 Ringkasan singkat
 ARCV adalah pengelola arsip & berkas Android (mirip ZArchiver) dengan tampilan ala Finder: sidebar, tab, breadcrumb, tag warna, tampilan daftar/ringkas/grid, Trash dengan *undo*, dan antrean operasi dengan progres nyata. Mendukung ZIP (AES-256), 7z, TAR, TAR.GZ/BZ2/XZ/LZ4, GZ/BZ2/XZ/LZ4, serta volume terpisah `.001`. RAR **belum** didukung (alasannya ada di [matriks dukungan](docs/ARCHIVE_SUPPORT_MATRIX.md)).
-**Cara dapat APK dari HP:** unggah repo ke GitHub → tab **Actions** → *Android CI* → **Run workflow** → setelah hijau, unduh artefak `ARCV-debug-apk` → pasang. Jika build gagal, salin baris `e: file:///…` dari log dan kirim untuk diperbaiki.
+**Cara dapat APK dari HP:** unggah repo ke GitHub → tab **Actions** → *Android CI* → **Run workflow** → setelah hijau, unduh artefak `ARCV-apk` → pasang. Jika build gagal, salin baris `e: file:///…` dari log dan kirim untuk diperbaiki.
 
 ## Design preview
 <p align="center"><img src="assets/readme/preview.png" alt="Concept render of ARCV: browse, grid, archive actions, operation queue" width="100%"></p>
@@ -46,7 +46,7 @@ Full details and limits: [`docs/ARCHIVE_SUPPORT_MATRIX.md`](docs/ARCHIVE_SUPPORT
 
 ## Get the APK
 1. Push this repository to GitHub (the ZIP you received can be uploaded as-is).
-2. **Actions → Android CI → Run workflow.** It installs Gradle 8.13 + JDK 17, builds, tests and uploads `ARCV-debug-apk`.
+2. **Actions → Android CI → Run workflow.** It installs Gradle 8.13 + JDK 17, builds, tests and uploads `ARCV-apk`.
 3. Download the artifact, install the APK, and grant **All files access** when ARCV asks.
 4. *(Optional, for updates that install over old builds)* add repository secrets `ARCV_KEYSTORE_BASE64`, `ARCV_KEYSTORE_PASSWORD`, `ARCV_KEY_ALIAS`, `ARCV_KEY_PASSWORD`. Without them every CI build is signed with a fresh debug key, so Android will ask you to uninstall first.
 5. Tag a release (`git tag v0.1.0 && git push --tags`) and the workflow publishes the APK + checksums on the Releases page.

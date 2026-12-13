@@ -44,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -82,7 +83,8 @@ fun ArcvModal(onDismiss: () -> Unit, modifier: Modifier = Modifier, dismissible:
     val scrim by animateFloatAsState(if (shown) 1f else 0f, m.tw(180), label = "scrim")
     BackHandler(enabled = true) { if (dismissible) close() }
     Box(
-        Modifier.fillMaxSize().background(c.scrim.copy(alpha = c.scrim.alpha * scrim)).imePadding()
+        // The fading scrim is read while drawing so it does not recompose the dialog on every frame.
+        Modifier.fillMaxSize().drawBehind { drawRect(c.scrim.copy(alpha = c.scrim.alpha * scrim)) }.imePadding()
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { if (dismissible) close() },
         contentAlignment = Alignment.Center,
     ) {
@@ -108,7 +110,7 @@ fun ArcvSheet(onDismiss: () -> Unit, modifier: Modifier = Modifier, content: @Co
     val scrim by animateFloatAsState(if (shown) 1f else 0f, m.tw(200), label = "scrim")
     BackHandler(enabled = true) { close() }
     Box(
-        Modifier.fillMaxSize().background(c.scrim.copy(alpha = c.scrim.alpha * scrim))
+        Modifier.fillMaxSize().drawBehind { drawRect(c.scrim.copy(alpha = c.scrim.alpha * scrim)) }
             .clickable(interactionSource = remember { MutableInteractionSource() }, indication = null) { close() },
         contentAlignment = Alignment.BottomCenter,
     ) {
