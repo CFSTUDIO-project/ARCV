@@ -49,7 +49,7 @@ jobs:
             echo "No keystore secret set: using a throwaway key (uninstall the old app before installing a new build)."
           fi
 
-      - name: Build APK (release: optimised, much smoother than debug)
+      - name: Build APK (optimised release, much smoother than debug)
         env:
           ARCV_KEYSTORE_PASSWORD: ${{ secrets.ARCV_KEYSTORE_PASSWORD }}
           ARCV_KEY_ALIAS: ${{ secrets.ARCV_KEY_ALIAS }}
